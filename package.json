@@ -1,0 +1,9 @@
+{
+  "name": "duck-ai-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Reverse proxy for duck.ai",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=20" }
+}
