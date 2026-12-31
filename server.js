@@ -48,7 +48,9 @@ const server = http.createServer((req, res) => {
 
   // 限速（Railway 会带 x-forwarded-for）
   const now = Date.now();
-  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+  // X-Forwarded-For 可能是 "客户端伪造, 真实IP" 链，取最后一段（边缘代理写入的真实 IP）
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',').map(s => s.trim()).filter(Boolean);
+  const ip = xff.length ? xff[xff.length - 1] : String(req.socket.remoteAddress || 'unknown');
   if (now >= globalBucket.resetAt) globalBucket = { count: 0, resetAt: now + WINDOW_MS };
   globalBucket.count++;
   const ipBucket = hit(buckets, ip, now);
