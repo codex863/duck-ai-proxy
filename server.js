@@ -7,6 +7,20 @@ const UPSTREAM = 'https://duck.ai';
 const PORT = process.env.PORT || 3000;
 const PUBLIC_HOST = process.env.PUBLIC_HOST || '';
 
+// 限速：每个 IP 每分钟多少次、全站每分钟多少次（可用环境变量覆盖）
+const LIMIT_IP = Number(process.env.RATE_LIMIT_PER_IP || 60);
+const LIMIT_GLOBAL = Number(process.env.RATE_LIMIT_GLOBAL || 180);
+const WINDOW_MS = 60 * 1000;
+const buckets = new Map();
+let globalBucket = { count: 0, resetAt: Date.now() + WINDOW_MS };
+
+function hit(map, key, now) {
+  let b = map.get(key);
+  if (!b || now >= b.resetAt) { b = { count: 0, resetAt: now + WINDOW_MS }; map.set(key, b); }
+  b.count++;
+  return b;
+}
+
 const REWRITE_TYPES = /^(text\/html|text\/css|application\/javascript|text\/javascript|application\/x-javascript|image\/svg\+xml|application\/json|text\/plain)/i;
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te',
@@ -29,6 +43,26 @@ const server = http.createServer((req, res) => {
   if (req.url === '/healthz') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, upstream: UPSTREAM, host: ownHost }));
+    return;
+  }
+
+  // 限速（Railway 会带 x-forwarded-for）
+  const now = Date.now();
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+  if (now >= globalBucket.resetAt) globalBucket = { count: 0, resetAt: now + WINDOW_MS };
+  globalBucket.count++;
+  const ipBucket = hit(buckets, ip, now);
+  if (buckets.size > 5000) {
+    for (const [k, b] of buckets) if (now >= b.resetAt) buckets.delete(k);
+  }
+  if (globalBucket.count > LIMIT_GLOBAL || ipBucket.count > LIMIT_IP) {
+    const retry = Math.max(1, Math.ceil(((ipBucket.count > LIMIT_IP ? ipBucket.resetAt : globalBucket.resetAt) - now) / 1000));
+    res.writeHead(429, {
+      'content-type': 'application/json; charset=utf-8',
+      'retry-after': String(retry),
+      'cache-control': 'no-store'
+    });
+    res.end(JSON.stringify({ error: 'rate_limited', message: '请求太频繁，请稍后再试', retry_after_seconds: retry }));
     return;
   }
 
